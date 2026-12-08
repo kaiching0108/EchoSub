@@ -34,7 +34,7 @@ CHANNELS = 1
 #   太大 → 連續短句（句間停頓 < 此值）會被併成一個段落、一起翻譯一起顯示；
 #   太小 → 會在句中換氣/停頓處誤切，把一句拆成好幾段。
 #   因為 Silero 能區分「人聲」與「背景音樂」，一般設 300 左右即可乾淨切句。
-VAD_MIN_SILENCE_MS = 300
+VAD_MIN_SILENCE_MS = 250
 
 # Silero VAD 細部參數
 SILERO_THRESHOLD = 0.9     # 語音機率門檻（0~1）。
@@ -44,8 +44,24 @@ SILERO_THRESHOLD = 0.9     # 語音機率門檻（0~1）。
                           #   甚至可能把「語音+背景音樂」併成一段。
                           # 一般 0.7~0.85；YouTube 有 BGM 建議 0.8，若發現句子被切太碎就降到 0.6。
 SILERO_MIN_SPEECH_MS = 250   # 最短語音段，短於此視為雜音/音樂 blip 直接丟棄
-SILERO_PAD_MS = 100          # 句首句尾各多留 100ms，避免切到半個字
+SILERO_PAD_MS = 100          # 句尾多留 100ms，避免切到半個字
+
+# 句首回溯：歌聲常從 BGM 裡「漸強」浮出，跨過主門檻時句首幾個字已經過去了。
+# 切出語音起點後，沿人聲機率往回追蹤，把爬升段（機率 ≥ 此門檻）補回句首。
+SILERO_ONSET_THRESHOLD = 0.40  # 回溯門檻（低於主門檻，只涵蓋爬升段）
+SILERO_ONSET_BACK_MS = 800     # 回溯上限（ms），防止把前一句/純音樂整段捲進來
 SILERO_MAX_SPEECH_S = 20     # 單段最長秒數，超過強制切（防背景音樂一直被當語音而卡住）
+
+# 歌詞/音樂模式：聽歌抓歌詞時設 True，一般影片/演講保持 False。
+# 唱歌的人聲（有音高、拖音、混 BGM）在 Silero 的分數天生比說話低，
+# 門檻 0.9 會把句中歌聲誤判成靜音而丟字→斷斷續續；
+# 且樂句間換氣停頓比說話密，min_silence 太短會把一句歌詞剁成好幾段。
+# 此模式用歌唱調校參數：
+MUSIC_MODE = False
+MUSIC_SILERO_THRESHOLD = 0.70     # 調低抓住歌聲（代價：句尾 BGM 拖尾稍長）
+MUSIC_VAD_MIN_SILENCE_MS = 800    # 樂句間換氣不切，整句歌詞一起送翻譯
+MUSIC_SILERO_MIN_SPEECH_MS = 300  # 短音節不當雜音丟棄
+MUSIC_SILERO_PAD_MS = 150         # 句首尾多留一點，避免切到拖音
 
 # WASAPI 環回擷取裝置名稱。
 # 設為 None 會自動嘗試「預設播放裝置」的環回擷取；
@@ -74,6 +90,9 @@ KO_REPO = "shun89/opus-mt-ko-zh"
 #   s2twp = 簡體→台灣繁體（含詞彙轉換，如 软件→軟體、鼠标→滑鼠、内存→記憶體）
 #   s2hk  = 簡體→香港繁體（若想要香港習慣請改成這個）
 OPENCC_CONFIG = "s2twp"
+
+# 字幕字型大小（9~40，可在浮動視窗標題列用 A− / A+ 即時調整）
+FONT_SIZE = 12
 
 # 浮動視窗
 WINDOW_WIDTH = 860

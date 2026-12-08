@@ -27,6 +27,23 @@ class SubtitleWindow:
         close_btn = tk.Label(title, text="✕", bg="#3a3a3a", fg="#ff7777",
                              font=("Microsoft JhengHei", 13, "bold"), cursor="hand2")
         close_btn.pack(side="right", padx=12)
+
+        # ---- 字級調整按鈕（A− / A+，即時套用）----
+        self.font_size = getattr(config, "FONT_SIZE", 12)
+        for label, delta in (("A−", -1), ("A+", +1)):
+            btn = tk.Label(title, text=label, bg="#3a3a3a", fg="#eeeeee",
+                           font=("Microsoft JhengHei", 10, "bold"), cursor="hand2")
+            btn.pack(side="right", padx=2)
+            btn.bind("<Button-1>", lambda e, d=delta: self._change_font(d) or "break")
+
+        # ---- 歌詞/音樂模式開關（點一下即時切換 VAD 參數，不需重啟）----
+        # 回呼由 main.py 指定；尚未指定時點擊無效
+        self.on_music_toggle = None
+        self._music_on = False
+        self.music_btn = tk.Label(title, text="🎵 歌詞模式 ○", bg="#3a3a3a", fg="#999999",
+                                  font=("Microsoft JhengHei", 10), cursor="hand2")
+        self.music_btn.pack(side="right", padx=4)
+        self.music_btn.bind("<Button-1>", self._toggle_music)
         close_btn.bind("<Button-1>", self._on_close)
         # 拖動：標題列任意處（關閉鈕已自行處理並停止傳播）
         title.bind("<Button-1>", self._start_move)
@@ -56,16 +73,32 @@ class SubtitleWindow:
         # ---- 字幕區（必須在狀態列之後 pack，才不會被 expand 吃掉底部空間）----
         self.text = tk.Text(
             self.root, bg="#1e1e1e", fg="#dddddd",
-            font=("Microsoft JhengHei", 12), wrap="word",
+            font=("Microsoft JhengHei", getattr(config, "FONT_SIZE", 12)),
+            wrap="word",
             state="disabled", padx=12, pady=10, cursor="arrow",
         )
         self.text.pack(fill="both", expand=True)
 
         self._append("系統：視窗已啟動。開始播放影片/聲音後會自動轉錄。\n", "#88ff88")
 
+    def _change_font(self, delta):
+        self.font_size = max(9, min(40, self.font_size + delta))
+        self.text.config(font=("Microsoft JhengHei", self.font_size))
+        config.FONT_SIZE = self.font_size
+
     def _on_close(self, e):
         self.root.destroy()
         return "break"   # 阻止事件繼續傳給標題列（避免觸發拖動）
+
+    def _toggle_music(self, e):
+        self._music_on = not self._music_on
+        if self._music_on:
+            self.music_btn.config(text="🎵 歌詞模式 ●", fg="#ffd866")
+        else:
+            self.music_btn.config(text="🎵 歌詞模式 ○", fg="#999999")
+        if self.on_music_toggle:
+            self.on_music_toggle(self._music_on)
+        return "break"   # 阻止觸發拖動
 
     def _start_move(self, e):
         self._drag = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y())

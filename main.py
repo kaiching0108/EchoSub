@@ -54,6 +54,15 @@ def main():
         window.run()
         return
 
+    # 標題列「🎵 歌詞模式」開關：即時切換 VAD 參數（不需重啟）
+    def toggle_music(on):
+        recognizer.set_music_mode(on)
+        if on:
+            window.set_status("🎵 歌詞模式：VAD 改用歌唱調校參數（門檻 0.7、換氣不切句）", "#ffd866")
+        else:
+            window.set_status("● 聆聽中…（任何 Windows 聲音都會被轉錄）", "#88ff88")
+    window.on_music_toggle = toggle_music
+
     def on_segment(src_text, src_lang):
         try:
             tr = translator.translate(src_text, src_lang)
@@ -67,7 +76,7 @@ def main():
     cap = capture.AudioCaptureThread(audio_queue, device=config.WASAPI_DEVICE,
                                      stop_event=stop_event)
     cap.start()
-    window.set_status("● 聆聽中…（任何 Windows 聲音都會被轉錄）", "#88ff88")
+    window.set_status("● 聆聽中…（點標題列「🎵 歌詞模式」可切換聽歌模式）", "#88ff88")
 
     # 處理執行緒：消費音訊 → ASR → 翻譯
     buf = []

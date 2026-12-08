@@ -32,6 +32,10 @@ class SileroVADSegmenter:
         self.min_speech = max(1, int(sample_rate * min_speech_ms // 1000 // self.WINDOW))
         self.pad = max(0, int(sample_rate * pad_ms // 1000 // self.WINDOW))
         self.max_speech = max(1, int(sample_rate * max_speech_s // self.WINDOW))
+        # 句首回溯：把人聲「漸強爬升段」補回句首（歌聲從 BGM 浮出時，
+        # 跨過主門檻時句首幾個字已低於門檻而流失）
+        self.onset_threshold = config.SILERO_ONSET_THRESHOLD
+        self.onset_back = max(1, int(sample_rate * config.SILERO_ONSET_BACK_MS // 1000 // self.WINDOW))
         self.model_path = model_path or config.SILERO_VAD_MODEL
 
         opts = ort.SessionOptions()
@@ -39,7 +43,21 @@ class SileroVADSegmenter:
         opts.inter_op_num_threads = 1
         self.sess = ort.InferenceSession(self.model_path, sess_options=opts,
                                          providers=["CPUExecutionProvider"])
+        # UI 執行緒切模式時可能同時有處理執行緒在 feed，保護狀態機
+        self._lock = threading.Lock()
         self.reset()
+
+    def set_params(self, threshold, min_silence_ms, min_speech_ms,
+                   max_speech_s, pad_ms):
+        """即時更新切句參數（如歌詞模式切換），不需重建模型；
+        重置當前未完成段落，避免舊狀態混入新參數。"""
+        with self._lock:
+            self.threshold = threshold
+            self.min_silence = max(1, int(self.sr * min_silence_ms // 1000 // self.WINDOW))
+            self.min_speech = max(1, int(self.sr * min_speech_ms // 1000 // self.WINDOW))
+            self.pad = max(0, int(self.sr * pad_ms // 1000 // self.WINDOW))
+            self.max_speech = max(1, int(max_speech_s * self.sr // self.WINDOW))
+            self.reset()
 
     def reset(self):
         # LSTM 狀態（在整個音訊流中連續傳遞，不隨句邊界重置）
@@ -48,6 +66,7 @@ class SileroVADSegmenter:
         self._buf = []            # 待處理的 float 取樣（< WINDOW）
         self._win_idx = 0         # 下一個要處理的 window 的絕對索引
         self._ring = {}           # win_idx -> float[512]（用於回組 segment）
+        self._probs = {}          # win_idx -> 人聲機率（用於句首回溯）
         self._ring_min = 0
         self._max_ring = 4096     # 最多保留的 window 數（~131s，足夠容納 max_speech）
         self._in_speech = False
@@ -65,6 +84,10 @@ class SileroVADSegmenter:
             self._process_window(window, on_segment)
 
     def _process_window(self, window, on_segment):
+        with self._lock:
+            self._process_window_locked(window, on_segment)
+
+    def _process_window_locked(self, window, on_segment):
         wi = self._win_idx
         prob, h, c = self.sess.run(
             None,
@@ -73,6 +96,7 @@ class SileroVADSegmenter:
         self._h, self._c = h, c
         p = float(prob[0, 0])
         self._ring[wi] = window
+        self._probs[wi] = p
 
         if p >= self.threshold:
             if not self._in_speech:
@@ -90,9 +114,9 @@ class SileroVADSegmenter:
             if self._in_speech:
                 self._silence_run += 1
                 if self._confirmed and self._silence_run >= self.min_silence:
-                    # 語音結束：句尾多留 pad 個 window
+                    # 語音結束：句首回溯爬升段、句尾多留 pad 個 window
                     end_win = wi - self._silence_run + 1 + self.pad
-                    self._emit(self._speech_start, end_win, on_segment)
+                    self._emit(self._onset_start(self._speech_start), end_win, on_segment)
                     self._reset_speech()
                 elif not self._confirmed:
                     # 太短，視為雜音/音樂 blip，丟棄
@@ -102,7 +126,7 @@ class SileroVADSegmenter:
 
         # 超長語音強制切段（背景音樂一直被當語音時，避免卡住不出字）
         if self._confirmed and (wi - self._speech_start) >= self.max_speech:
-            self._emit(self._speech_start, wi + 1, on_segment)
+            self._emit(self._onset_start(self._speech_start), wi + 1, on_segment)
             self._reset_speech()
 
         self._win_idx += 1
@@ -120,7 +144,17 @@ class SileroVADSegmenter:
         if cutoff > self._ring_min:
             for k in range(self._ring_min, cutoff):
                 self._ring.pop(k, None)
+                self._probs.pop(k, None)
             self._ring_min = cutoff
+
+    def _onset_start(self, speech_start):
+        # 從語音起點往回追蹤人聲機率爬升段（≥ onset 門檻），把句首幾個字補回來；
+        # 回溯不超過 onset_back 個 window，且不超過 ring 保留範圍
+        lim = max(speech_start - self.onset_back, self._ring_min)
+        w = speech_start
+        while w > lim and self._probs.get(w - 1, 0.0) >= self.onset_threshold:
+            w -= 1
+        return w
 
     def _emit(self, start_win, end_win, on_segment):
         samples = []
@@ -137,7 +171,7 @@ class SileroVADSegmenter:
         # 殘餘不足一個 window 的取樣直接丟棄
         self._buf = []
         if self._confirmed:
-            self._emit(self._speech_start, self._win_idx + 1, on_segment)
+            self._emit(self._onset_start(self._speech_start), self._win_idx + 1, on_segment)
         self.reset()
 
 
@@ -153,13 +187,26 @@ class ASR:
             num_threads=config.ASR_NUM_THREADS,
         )
         # ---- VAD ----
+        # 歌詞/音樂模式用歌唱調校參數（唱歌人聲分數較低、樂句停頓較密），
+        # 一般影片/演講用原本參數（見 config.MUSIC_MODE 註解）
+        if config.MUSIC_MODE:
+            threshold = config.MUSIC_SILERO_THRESHOLD
+            min_silence = config.MUSIC_VAD_MIN_SILENCE_MS
+            min_speech = config.MUSIC_SILERO_MIN_SPEECH_MS
+            pad = config.MUSIC_SILERO_PAD_MS
+            print("[asr] 歌詞/音樂模式：VAD 用歌唱調校參數", flush=True)
+        else:
+            threshold = config.SILERO_THRESHOLD
+            min_silence = config.VAD_MIN_SILENCE_MS
+            min_speech = config.SILERO_MIN_SPEECH_MS
+            pad = config.SILERO_PAD_MS
         self.vad = SileroVADSegmenter(
             sample_rate=config.SAMPLE_RATE,
-            min_silence_ms=config.VAD_MIN_SILENCE_MS,
-            min_speech_ms=config.SILERO_MIN_SPEECH_MS,
+            min_silence_ms=min_silence,
+            min_speech_ms=min_speech,
             max_speech_s=config.SILERO_MAX_SPEECH_S,
-            threshold=config.SILERO_THRESHOLD,
-            pad_ms=config.SILERO_PAD_MS,
+            threshold=threshold,
+            pad_ms=pad,
         )
         # ---- 辨識/翻譯背景 worker ----
         # VAD 切出語音段後，把波形丟進佇列，由獨立 worker 做 SenseVoice + 翻譯，
@@ -170,6 +217,23 @@ class ASR:
         self._worker = threading.Thread(target=self._worker_loop, daemon=True)
         self._worker.start()
         print("[asr] SenseVoice + Silero VAD 初始化完成")
+
+    def set_music_mode(self, on):
+        """即時切換歌詞/音樂模式（UI 點擊呼叫），不需重啟。"""
+        if on:
+            self.vad.set_params(config.MUSIC_SILERO_THRESHOLD,
+                                config.MUSIC_VAD_MIN_SILENCE_MS,
+                                config.MUSIC_SILERO_MIN_SPEECH_MS,
+                                config.SILERO_MAX_SPEECH_S,
+                                config.MUSIC_SILERO_PAD_MS)
+            print("[asr] 歌詞/音樂模式：VAD 改用歌唱調校參數", flush=True)
+        else:
+            self.vad.set_params(config.SILERO_THRESHOLD,
+                                config.VAD_MIN_SILENCE_MS,
+                                config.SILERO_MIN_SPEECH_MS,
+                                config.SILERO_MAX_SPEECH_S,
+                                config.SILERO_PAD_MS)
+            print("[asr] 一般模式：VAD 恢復標準參數", flush=True)
 
     @staticmethod
     def _parse_lang_tag(tag):

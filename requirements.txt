@@ -1,5 +1,5 @@
 # 即時語音翻譯 app 相依（版本與開發機一致，確保可重現）
-# 安裝：在 live_translate 目錄下
+# 安裝：在專案目錄下
 #   python -m venv .venv
 #   .venv\Scripts\activate
 #   pip install -r requirements.txt

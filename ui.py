@@ -130,14 +130,18 @@ class SubtitleWindow:
         block = ""
         if src_lang not in ("zh", "yue"):
             block += f"[{src_label}] {src_text}\n"
-        block += f"　{translation}\n\n"
+        block += f"　{translation}\n"   # 段落間空行由 _append 加在下一段開頭，
+                                      # 讓最新一句永遠貼在視窗底部
         self._append(block, "#dddddd" if src_lang in ("zh", "yue") else "#ffffff")
 
     def _append(self, text, color):
         self.text.config(state="normal")
-        self.text.insert("end", text, color)
+        # 段落間空行加在下一段開頭，避免尾端空行佔掉底部視線
+        sep = "\n" if self.text.compare("end-1c", "!=", "1.0") else ""
+        self.text.insert("end", sep + text, color)
         self.text.tag_config(color, foreground=color)
-        self.text.see("end")
+        # 強制底部對齊：視窗縮短後最新一句仍貼在底部（比 see("end") 可靠）
+        self.text.yview_moveto(1.0)
         # 限制行數，避免記憶體無限成長
         lines = int(self.text.index("end-1c").split(".")[0])
         if lines > 400:
